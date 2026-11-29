@@ -1,79 +1,71 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules forward from a
-// fresh world for a fixed number of steps, steered by a simple autopilot (look ahead each way the
-// paddle could move, keep clear of blocks, chase the lowest coin when that is safe), so the frame
-// is what a short game really looks like and the same seed always gives the same frame.
-import { FIELD, PLAYER, STEP } from './config.js';
-import { EVENT_OVER, KIND_BLOCK } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// shots.js — staged scenes for the entry's screenshots. Each ?shot=
+// value builds a frozen, readable moment of the real game (the same
+// match state, fighters and HUD the player sees) so the cover shows a
+// fight mid-action, then character select, then a KO. main.js renders
+// one frame of the scene and raises window.__shotReady for the driver.
 
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks each way it could move: the play scene's pilot
- * looks well ahead and keeps all its lives; the end scene's looks only a moment ahead, so it is
- * caught out once the blocks speed up, as a hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.25;
-const SAMPLE = 1 / 30;
-const DIRECTIONS = [0, -1, 1];
-/** Extra room, each side, it keeps between the paddle and a block. */
-const MARGIN = 10;
+import { createMatch } from './world.js';
 
-/** Seconds until moving in `direction` (-1, 0, 1) runs the paddle into a block; Infinity when it never does. */
-function timeToHit(state, direction, horizon) {
-  const player = state.player;
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * t));
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active || item.kind !== KIND_BLOCK) continue;
-      const y = item.y + item.speed * t;
-      if (y + item.height > player.y && y < player.y + player.height && item.x < x + player.width + MARGIN && item.x + item.width > x - MARGIN) return t;
-    }
+function sparkBurst(match, x, y) {
+  const colours = ['#ffd94d', '#fff3b0', '#ffb03a'];
+  for (let i = 0; i < 26; i += 1) {
+    const ang = (i / 26) * Math.PI * 2 + (i % 3) * 0.09;
+    const vx = Math.cos(ang) * 300;
+    const vy = Math.sin(ang) * 300 - 60;
+    // Pre-spread along each spark's path at varied distances: the shot
+    // is one frozen frame, so the burst must already look burst.
+    const travelled = 0.04 + ((i * 37) % 10) / 10 * 0.11;
+    match.particles.push({
+      x: x + vx * travelled, y: y + vy * travelled,
+      vx, vy,
+      life: 0.04, maxLife: 0.5,
+      colour: colours[i % colours.length],
+      size: 3.4 + ((i * 13) % 5) * 0.7,
+    });
   }
-  return Infinity;
 }
 
-/** Of the safe ways to move, the one toward the lowest coin (or the centre); else the one that is hit last. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  let coin = null;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (item.active && item.kind !== KIND_BLOCK && (coin === null || item.y > coin.y)) coin = item;
+export function makeShotScene(name) {
+  if (name === 'title') {
+    return { screen: 'title', ui: { menuIndex: 0, mode: 'cpu', pick1: null, pick2: null, cursor1: 0, cursor2: 1, turn: 1, endIndex: 0 }, match: null };
   }
-  const target = coin === null ? FIELD.width / 2 : coin.x + coin.width / 2;
-  const centre = player.x + player.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (let index = 0; index < DIRECTIONS.length && bestTime !== Infinity; index += 1) {
-    const time = timeToHit(state, DIRECTIONS[index], horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = DIRECTIONS[index];
-    }
+  if (name === 'select') {
+    return {
+      screen: 'select',
+      ui: { menuIndex: 0, mode: 'cpu', pick1: 0, pick2: null, cursor1: 0, cursor2: 1, turn: 2, endIndex: 0 },
+      match: null,
+    };
   }
-  return best;
-}
-
-/**
- * Set `world` to the named scene (start, play or end; any other name is start) and return the
- * screen to draw over it and the best score to show.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
+  if (name === 'ko') {
+    const match = createMatch('kairo', 'bruna');
+    const [a, b] = match.fighters;
+    match.phase = 'roundEnd';
+    match.endReason = 'ko';
+    match.roundWinner = a;
+    match.round = 3;
+    match.timer = 18;
+    a.wins = 2;
+    b.wins = 1;
+    a.x = 430; a.state = 'win'; a.hp = 34; a.ghostHp = 34;
+    b.x = 560; b.state = 'ko'; b.hp = 0; b.ghostHp = 0;
+    sparkBurst(match, 520, 400);
+    return { screen: 'fight', ui: { menuIndex: 0, mode: 'cpu', pick1: 0, pick2: 1, cursor1: 0, cursor2: 1, turn: 2, endIndex: 0 }, match };
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    if (world.step(STEP, autopilot(world.state, horizon), false) & EVENT_OVER) break;
-  }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+  // Default: 'fight' — Kairo's kick lands on Bruna in round 2.
+  const match = createMatch('kairo', 'bruna');
+  const [a, b] = match.fighters;
+  match.phase = 'fight';
+  match.round = 2;
+  match.timer = 37;
+  a.wins = 1;
+  a.x = 402;
+  a.hp = 68; a.ghostHp = 74;
+  a.attack = { move: a.def.moves.heavy, moveKey: 'heavy', frame: a.def.moves.heavy.startup + 2, hasHit: true };
+  a.state = 'attack';
+  b.x = 492;
+  b.hp = 57; b.ghostHp = 71;
+  b.state = 'hit';
+  b.stun = 0.2;
+  sparkBurst(match, 468, 372);
+  return { screen: 'fight', ui: { menuIndex: 0, mode: 'cpu', pick1: 0, pick2: 1, cursor1: 0, cursor2: 1, turn: 2, endIndex: 0 }, match };
 }
